@@ -171,14 +171,15 @@ class NetworkVisualizer:
             print("警告: 没有符合条件的节点可显示")
             return None
         
-        k_value = max(0.5, 1.5 / np.sqrt(len(self.graph.nodes())))
+        n_nodes = len(self.graph.nodes())
+        k_value = max(1.5, 4.0 / np.sqrt(n_nodes))
+        
         self.pos = nx.spring_layout(
             self.graph, 
             k=k_value, 
-            iterations=300, 
+            iterations=500, 
             seed=42,
-            weight='weight',
-            scale=0.8
+            weight='weight'
         )
         
         core_product_names = [p[0] for p in self.core_products]
@@ -233,27 +234,6 @@ class NetworkVisualizer:
             for trace in edge_traces_by_type[edge_type]:
                 fig.add_trace(trace)
         
-        node_trace_all = go.Scatter(
-            x=[],
-            y=[],
-            mode='markers',
-            marker=dict(
-                showscale=False,
-                colorscale='Viridis',
-                reversescale=True,
-                color=[],
-                size=[],
-                line=dict(width=2, color='white')
-            ),
-            hoverinfo='text',
-            hovertext=[],
-            text=[],
-            textposition="middle center",
-            showlegend=False
-        )
-        
-        label_annotations = []
-        
         for node in self.graph.nodes():
             x, y = self.pos[node]
             color, size = self._get_node_color_and_size(node, core_product_dict)
@@ -273,31 +253,27 @@ class NetworkVisualizer:
             
             hover_text += f"<br><br>关联商品 ({len(neighbors)}个):{neighbor_info}"
             
-            node_trace_all['x'] = node_trace_all['x'] + (x,)
-            node_trace_all['y'] = node_trace_all['y'] + (y,)
-            node_trace_all['marker']['color'] = node_trace_all['marker']['color'] + (color,)
-            node_trace_all['marker']['size'] = node_trace_all['marker']['size'] + (size,)
-            node_trace_all['hovertext'] = node_trace_all['hovertext'] + (hover_text,)
-            node_trace_all['text'] = node_trace_all['text'] + (node,)
-            
-            label_annotations.append(dict(
-                x=x,
-                y=y,
-                xref='x',
-                yref='y',
-                text=f"<b>{node}</b>",
-                showarrow=False,
-                font=dict(
-                    size=11,
-                    color='#333333'
+            node_trace = go.Scatter(
+                x=[x],
+                y=[y],
+                mode='markers+text',
+                marker=dict(
+                    showscale=False,
+                    color=color,
+                    size=size,
+                    line=dict(width=2, color='white')
                 ),
-                bgcolor='rgba(255, 255, 255, 0.9)',
-                bordercolor='rgba(200, 200, 200, 0.8)',
-                borderwidth=1,
-                borderpad=3
-            ))
-        
-        fig.add_trace(node_trace_all)
+                text=[node],
+                textposition="top center",
+                hoverinfo='text',
+                hovertext=[hover_text],
+                showlegend=False,
+                textfont=dict(
+                    size=11,
+                    color='#2C3E50'
+                )
+            )
+            fig.add_trace(node_trace)
         
         legend_traces = [
             go.Scatter(
@@ -332,14 +308,14 @@ class NetworkVisualizer:
                 x=[None], y=[None],
                 mode='lines',
                 line=dict(width=2.5, color='#FF8C00'),
-                name='强关联 (Lift > 70% max)',
+                name='强关联',
                 showlegend=True
             ),
             go.Scatter(
                 x=[None], y=[None],
                 mode='lines',
                 line=dict(width=1.8, color='#4682B4'),
-                name='中等关联 (Lift > 40% max)',
+                name='中等关联',
                 showlegend=True
             ),
             go.Scatter(
@@ -357,51 +333,47 @@ class NetworkVisualizer:
         fig.update_layout(
             title=dict(
                 text=f"<b>{title}</b>",
-                font=dict(size=22, color='#2C3E50', family='Arial, sans-serif'),
+                font=dict(size=20, color='#2C3E50'),
                 x=0.5,
-                y=0.98,
+                y=0.95,
                 xanchor='center',
                 yanchor='top'
             ),
             showlegend=True,
             legend=dict(
                 orientation='v',
-                yanchor='middle',
+                yanchor='top',
                 xanchor='right',
-                x=1.02,
-                y=0.5,
-                font=dict(size=10, color='#333333'),
-                bgcolor='rgba(255, 255, 255, 0.95)',
-                bordercolor='rgba(200, 200, 200, 0.5)',
-                borderwidth=1,
-                itemclick='toggle',
-                itemdoubleclick='toggleothers'
+                x=1.0,
+                y=1.0,
+                font=dict(size=10),
+                bgcolor='rgba(255, 255, 255, 0.9)',
+                bordercolor='#DDDDDD',
+                borderwidth=1
             ),
             hovermode='closest',
             hoverlabel=dict(
-                bgcolor='rgba(50, 50, 50, 0.95)',
-                font=dict(size=12, color='white'),
-                bordercolor='rgba(100, 100, 100, 0.8)'
+                bgcolor='rgba(44, 62, 80, 0.95)',
+                font=dict(size=12, color='white')
             ),
-            margin=dict(l=60, r=180, t=100, b=60),
+            margin=dict(l=20, r=120, t=80, b=20),
             xaxis=dict(
                 showgrid=False,
                 zeroline=False,
                 showticklabels=False,
-                fixedrange=False,
-                range=[-1.1, 1.1]
+                fixedrange=False
             ),
             yaxis=dict(
                 showgrid=False,
                 zeroline=False,
                 showticklabels=False,
                 fixedrange=False,
-                range=[-1.1, 1.1]
+                scaleanchor='x',
+                scaleratio=1
             ),
-            plot_bgcolor='#FAFAFA',
-            paper_bgcolor='#FFFFFF',
-            dragmode='pan',
-            annotations=label_annotations
+            plot_bgcolor='#FFFFFF',
+            paper_bgcolor='#F8F9FA',
+            dragmode='pan'
         )
         
         config = {
