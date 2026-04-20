@@ -171,13 +171,14 @@ class NetworkVisualizer:
             print("警告: 没有符合条件的节点可显示")
             return None
         
-        k_value = max(1.0, 3.0 / np.sqrt(len(self.graph.nodes())))
+        k_value = max(0.5, 1.5 / np.sqrt(len(self.graph.nodes())))
         self.pos = nx.spring_layout(
             self.graph, 
             k=k_value, 
-            iterations=200, 
+            iterations=300, 
             seed=42,
-            weight='weight'
+            weight='weight',
+            scale=0.8
         )
         
         core_product_names = [p[0] for p in self.core_products]
@@ -190,70 +191,31 @@ class NetworkVisualizer:
         
         max_lift = max([data.get('weight', 1) for _, _, data in self.graph.edges(data=True)]) if self.graph.edges() else 1
         
-        node_x = []
-        node_y = []
-        node_text = []
-        node_colors = []
-        node_sizes = []
-        node_names = []
-        
-        for node in self.graph.nodes():
-            x, y = self.pos[node]
-            node_x.append(x)
-            node_y.append(y)
-            node_names.append(node)
-            
-            color, size = self._get_node_color_and_size(node, core_product_dict)
-            node_colors.append(color)
-            node_sizes.append(size)
-            
-            neighbors = list(self.graph.neighbors(node))
-            neighbor_info = ""
-            for neighbor in neighbors:
-                edge_data = self.graph.get_edge_data(node, neighbor)
-                lift = edge_data.get('weight', 0)
-                neighbor_info += f"<br>  • {neighbor} (提升度: {lift:.4f})"
-            
-            if node in core_product_dict:
-                rank, score = core_product_dict[node]
-                text = f"<b>{node}</b><br>Rank: {rank}<br>PageRank: {score:.6f}"
-            else:
-                text = f"<b>{node}</b>"
-            
-            text += f"<br><br>关联商品 ({len(neighbors)}个):{neighbor_info}"
-            node_text.append(text)
-        
-        edge_x = []
-        edge_y = []
-        edge_text = []
-        edge_colors = []
-        edge_widths = []
-        
-        for u, v, data in self.graph.edges(data=True):
-            x0, y0 = self.pos[u]
-            x1, y1 = self.pos[v]
-            
-            edge_x.extend([x0, x1, None])
-            edge_y.extend([y0, y1, None])
-            
-            lift = data.get('weight', 0)
-            
-            color, width = self._get_edge_color_and_width(u, v, lift, high_value_pair_set, max_lift)
-            edge_colors.extend([color, color, color])
-            edge_widths.extend([width, width, width])
-            
-            edge_text.append(f"<b>{u} - {v}</b><br>提升度: {lift:.4f}")
-        
         fig = go.Figure()
         
-        edge_traces = []
-        edge_idx = 0
-        for i, (u, v, data) in enumerate(self.graph.edges(data=True)):
+        edge_traces_by_type = {
+            'high_value': [],
+            'strong': [],
+            'medium': [],
+            'weak': []
+        }
+        
+        for u, v, data in self.graph.edges(data=True):
             lift = data.get('weight', 0)
             color, width = self._get_edge_color_and_width(u, v, lift, high_value_pair_set, max_lift)
             
             x0, y0 = self.pos[u]
             x1, y1 = self.pos[v]
+            
+            edge_type = 'weak'
+            if (u, v) in high_value_pair_set or (v, u) in high_value_pair_set:
+                edge_type = 'high_value'
+            else:
+                normalized_lift = lift / max_lift if max_lift > 0 else 0.5
+                if normalized_lift > 0.7:
+                    edge_type = 'strong'
+                elif normalized_lift > 0.4:
+                    edge_type = 'medium'
             
             edge_trace = go.Scatter(
                 x=[x0, x1, None],
@@ -265,179 +227,190 @@ class NetworkVisualizer:
                 showlegend=False,
                 name=f"{u}-{v}"
             )
-            fig.add_trace(edge_trace)
+            edge_traces_by_type[edge_type].append(edge_trace)
         
-        for rank in range(1, 6):
-            legend_shown = False
-            for node in self.graph.nodes():
-                if node in core_product_dict:
-                    node_rank, _ = core_product_dict[node]
-                    if node_rank == rank:
-                        color, size = self._get_node_color_and_size(node, core_product_dict)
-                        x, y = self.pos[node]
-                        
-                        neighbors = list(self.graph.neighbors(node))
-                        neighbor_info = ""
-                        for neighbor in neighbors:
-                            edge_data = self.graph.get_edge_data(node, neighbor)
-                            lift = edge_data.get('weight', 0)
-                            neighbor_info += f"<br>  • {neighbor} (提升度: {lift:.4f})"
-                        
-                        _, score = core_product_dict[node]
-                        text = f"<b>{node}</b><br>Rank: {rank}<br>PageRank: {score:.6f}"
-                        text += f"<br><br>关联商品 ({len(neighbors)}个):{neighbor_info}"
-                        
-                        legend_label = f"Top {rank} 核心商品" if not legend_shown else None
-                        
-                        node_trace = go.Scatter(
-                            x=[x],
-                            y=[y],
-                            mode='markers+text',
-                            marker=dict(
-                                showscale=False,
-                                color=color,
-                                size=size,
-                                line=dict(width=2, color='white')
-                            ),
-                            text=[node],
-                            textposition="top center",
-                            hoverinfo='text',
-                            hovertext=[text],
-                            name=legend_label if legend_label else "",
-                            showlegend=not legend_shown,
-                            legendgroup=f"core_{rank}"
-                        )
-                        fig.add_trace(node_trace)
-                        legend_shown = True
+        for edge_type in ['high_value', 'strong', 'medium', 'weak']:
+            for trace in edge_traces_by_type[edge_type]:
+                fig.add_trace(trace)
         
-        other_nodes_shown = False
+        node_trace_all = go.Scatter(
+            x=[],
+            y=[],
+            mode='markers',
+            marker=dict(
+                showscale=False,
+                colorscale='Viridis',
+                reversescale=True,
+                color=[],
+                size=[],
+                line=dict(width=2, color='white')
+            ),
+            hoverinfo='text',
+            hovertext=[],
+            text=[],
+            textposition="middle center",
+            showlegend=False
+        )
+        
+        label_annotations = []
+        
         for node in self.graph.nodes():
-            if node not in core_product_dict:
-                color, size = self._get_node_color_and_size(node, core_product_dict)
-                x, y = self.pos[node]
-                
-                neighbors = list(self.graph.neighbors(node))
-                neighbor_info = ""
-                for neighbor in neighbors:
-                    edge_data = self.graph.get_edge_data(node, neighbor)
-                    lift = edge_data.get('weight', 0)
-                    neighbor_info += f"<br>  • {neighbor} (提升度: {lift:.4f})"
-                
-                text = f"<b>{node}</b>"
-                text += f"<br><br>关联商品 ({len(neighbors)}个):{neighbor_info}"
-                
-                legend_label = "普通商品" if not other_nodes_shown else None
-                
-                node_trace = go.Scatter(
-                    x=[x],
-                    y=[y],
-                    mode='markers+text',
-                    marker=dict(
-                        showscale=False,
-                        color=color,
-                        size=size,
-                        line=dict(width=1, color='white')
-                    ),
-                    text=[node],
-                    textposition="top center",
-                    hoverinfo='text',
-                    hovertext=[text],
-                    name=legend_label if legend_label else "",
-                    showlegend=not other_nodes_shown,
-                    legendgroup="other"
-                )
-                fig.add_trace(node_trace)
-                other_nodes_shown = True
-        
-        annotations = []
-        if self.core_products:
-            core_text = "核心引流商品：<br>"
-            for i, (product, score, _) in enumerate(self.core_products, 1):
-                core_text += f"{i}. {product}<br>"
+            x, y = self.pos[node]
+            color, size = self._get_node_color_and_size(node, core_product_dict)
             
-            annotations.append(dict(
-                xref='paper', yref='paper',
-                x=0.01, y=0.99,
-                xanchor='left', yanchor='top',
-                text=core_text,
-                font=dict(size=12),
-                bgcolor='rgba(255, 255, 255, 0.8)',
-                bordercolor='lightgray',
+            neighbors = list(self.graph.neighbors(node))
+            neighbor_info = ""
+            for neighbor in neighbors:
+                edge_data = self.graph.get_edge_data(node, neighbor)
+                lift = edge_data.get('weight', 0)
+                neighbor_info += f"<br>  • {neighbor} (提升度: {lift:.4f})"
+            
+            if node in core_product_dict:
+                rank, score = core_product_dict[node]
+                hover_text = f"<b>{node}</b><br>Rank: {rank}<br>PageRank: {score:.6f}"
+            else:
+                hover_text = f"<b>{node}</b>"
+            
+            hover_text += f"<br><br>关联商品 ({len(neighbors)}个):{neighbor_info}"
+            
+            node_trace_all['x'] = node_trace_all['x'] + (x,)
+            node_trace_all['y'] = node_trace_all['y'] + (y,)
+            node_trace_all['marker']['color'] = node_trace_all['marker']['color'] + (color,)
+            node_trace_all['marker']['size'] = node_trace_all['marker']['size'] + (size,)
+            node_trace_all['hovertext'] = node_trace_all['hovertext'] + (hover_text,)
+            node_trace_all['text'] = node_trace_all['text'] + (node,)
+            
+            label_annotations.append(dict(
+                x=x,
+                y=y,
+                xref='x',
+                yref='y',
+                text=f"<b>{node}</b>",
+                showarrow=False,
+                font=dict(
+                    size=11,
+                    color='#333333'
+                ),
+                bgcolor='rgba(255, 255, 255, 0.9)',
+                bordercolor='rgba(200, 200, 200, 0.8)',
                 borderwidth=1,
-                borderpad=4,
-                showarrow=False
+                borderpad=3
             ))
         
-        if self.high_value_pairs:
-            high_text = "高价值捆绑组合 Top 3：<br>"
-            for i, (p1, p2, lift) in enumerate(self.high_value_pairs[:3], 1):
-                high_text += f"{i}. {p1} & {p2} (提升度: {lift:.2f})<br>"
-            
-            annotations.append(dict(
-                xref='paper', yref='paper',
-                x=0.99, y=0.99,
-                xanchor='right', yanchor='top',
-                text=high_text,
-                font=dict(size=12),
-                bgcolor='rgba(255, 255, 255, 0.8)',
-                bordercolor='lightgray',
-                borderwidth=1,
-                borderpad=4,
-                showarrow=False
-            ))
+        fig.add_trace(node_trace_all)
         
-        legend_text = "图例说明：<br>"
-        legend_text += "• <span style='color:#DC143C'>深红色边</span>: 高价值捆绑组合<br>"
-        legend_text += "• <span style='color:#FF8C00'>橙色边</span>: 强关联<br>"
-        legend_text += "• <span style='color:#4682B4'>蓝色边</span>: 中等关联<br>"
-        legend_text += "• <span style='color:#87CEEB'>浅蓝色边</span>: 弱关联"
+        legend_traces = [
+            go.Scatter(
+                x=[None], y=[None],
+                mode='markers',
+                marker=dict(size=15, color='#FF4500', line=dict(width=2, color='white')),
+                name='Top 1 核心商品',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='markers',
+                marker=dict(size=14, color='#FF7F50', line=dict(width=2, color='white')),
+                name='Top 2-5 核心商品',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='markers',
+                marker=dict(size=12, color='#6B8E23', line=dict(width=1, color='white')),
+                name='普通商品',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='lines',
+                line=dict(width=4, color='#DC143C'),
+                name='高价值捆绑组合',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='lines',
+                line=dict(width=2.5, color='#FF8C00'),
+                name='强关联 (Lift > 70% max)',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='lines',
+                line=dict(width=1.8, color='#4682B4'),
+                name='中等关联 (Lift > 40% max)',
+                showlegend=True
+            ),
+            go.Scatter(
+                x=[None], y=[None],
+                mode='lines',
+                line=dict(width=1.2, color='#87CEEB'),
+                name='弱关联',
+                showlegend=True
+            )
+        ]
         
-        annotations.append(dict(
-            xref='paper', yref='paper',
-            x=0.5, y=0.01,
-            xanchor='center', yanchor='bottom',
-            text=legend_text,
-            font=dict(size=11),
-            bgcolor='rgba(255, 255, 255, 0.8)',
-            bordercolor='lightgray',
-            borderwidth=1,
-            borderpad=4,
-            showarrow=False
-        ))
+        for trace in legend_traces:
+            fig.add_trace(trace)
         
         fig.update_layout(
             title=dict(
-                text=title,
-                font=dict(size=20, color='#333333'),
+                text=f"<b>{title}</b>",
+                font=dict(size=22, color='#2C3E50', family='Arial, sans-serif'),
                 x=0.5,
-                y=0.95
+                y=0.98,
+                xanchor='center',
+                yanchor='top'
             ),
             showlegend=True,
+            legend=dict(
+                orientation='v',
+                yanchor='middle',
+                xanchor='right',
+                x=1.02,
+                y=0.5,
+                font=dict(size=10, color='#333333'),
+                bgcolor='rgba(255, 255, 255, 0.95)',
+                bordercolor='rgba(200, 200, 200, 0.5)',
+                borderwidth=1,
+                itemclick='toggle',
+                itemdoubleclick='toggleothers'
+            ),
             hovermode='closest',
-            margin=dict(l=40, r=40, t=80, b=80),
+            hoverlabel=dict(
+                bgcolor='rgba(50, 50, 50, 0.95)',
+                font=dict(size=12, color='white'),
+                bordercolor='rgba(100, 100, 100, 0.8)'
+            ),
+            margin=dict(l=60, r=180, t=100, b=60),
             xaxis=dict(
                 showgrid=False,
                 zeroline=False,
                 showticklabels=False,
-                fixedrange=False
+                fixedrange=False,
+                range=[-1.1, 1.1]
             ),
             yaxis=dict(
                 showgrid=False,
                 zeroline=False,
                 showticklabels=False,
-                fixedrange=False
+                fixedrange=False,
+                range=[-1.1, 1.1]
             ),
-            plot_bgcolor='white',
-            paper_bgcolor='#f5f5f5',
+            plot_bgcolor='#FAFAFA',
+            paper_bgcolor='#FFFFFF',
             dragmode='pan',
-            annotations=annotations
+            annotations=label_annotations
         )
         
         config = {
             'displayModeBar': True,
             'displaylogo': False,
             'modeBarButtonsToRemove': ['lasso2d', 'select2d'],
-            'modeBarButtonsToAdd': ['drawline', 'eraseshape']
+            'modeBarButtonsToAdd': ['zoomIn2d', 'zoomOut2d', 'autoScale2d', 'resetScale2d'],
+            'scrollZoom': True,
+            'responsive': True
         }
         
         if save_path:
@@ -446,7 +419,7 @@ class NetworkVisualizer:
                 print(f"网络图已保存到：{save_path}")
             else:
                 try:
-                    fig.write_image(save_path, width=1600, height=1200, scale=2)
+                    fig.write_image(save_path, width=1400, height=1000, scale=2)
                     print(f"网络图已保存到：{save_path}")
                 except Exception as e:
                     html_path = save_path.replace('.png', '.html').replace('.jpg', '.html').replace('.pdf', '.html')
