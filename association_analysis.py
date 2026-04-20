@@ -97,9 +97,12 @@ class AssociationAnalyzer:
         
         transition_matrix = np.zeros((n_products, n_products), dtype=float)
         for i in range(n_products):
-            row_sum = np.sum(self.lift_matrix[i])
+            row_lifts = self.lift_matrix[i].copy()
+            row_lifts[row_lifts <= 0] = 0
+            
+            row_sum = np.sum(row_lifts)
             if row_sum > 0:
-                transition_matrix[i] = self.lift_matrix[i] / row_sum
+                transition_matrix[i] = row_lifts / row_sum
             else:
                 transition_matrix[i] = 1.0 / n_products
         
@@ -259,6 +262,34 @@ class AssociationAnalyzer:
         if not self.high_value_pairs:
             raise ValueError("请先调用 identify_high_value_pairs 方法")
         
+        def get_strategy_and_tier(lift, product1, product2):
+            if lift > 3:
+                tier = "极强关联"
+                strategies = [
+                    f"【强烈推荐】将{product1}与{product2}进行捆绑销售，设置组合优惠价",
+                    f"在{product1}货架旁设置{product2}专属陈列区，反之亦然",
+                    f"设计买{product1}送{product2}优惠券活动，或反之",
+                    f"将{product1}与{product2}作为核心套餐推广"
+                ]
+            elif lift > 2:
+                tier = "强关联"
+                strategies = [
+                    f"【推荐】将{product1}与{product2}临近陈列",
+                    f"考虑推出{product1}与{product2}的组合套餐",
+                    f"在顾客购买{product1}时，推荐{product2}作为补充商品",
+                    f"在{product1}货架上张贴{product2}的关联购买提示"
+                ]
+            else:
+                tier = "中等关联"
+                strategies = [
+                    f"【建议】在{product1}附近适度展示{product2}",
+                    f"观察{product1}与{product2}的关联销售趋势，定期评估",
+                    f"考虑设置{product1}与{product2}的联合促销测试",
+                    f"在顾客购买{product1}时，轻量推荐{product2}"
+                ]
+            
+            return tier, strategies[0]
+        
         recommendations = []
         for i, (product1, product2, lift) in enumerate(self.high_value_pairs, 1):
             confidence_1_2 = self.calculate_confidence(product1, product2)
@@ -267,15 +298,18 @@ class AssociationAnalyzer:
             pair = tuple(sorted([product1, product2]))
             support = self.pair_support.get(pair, 0)
             
+            tier, strategy = get_strategy_and_tier(lift, product1, product2)
+            
             recommendations.append({
                 "排名": i,
                 "商品A": product1,
                 "商品B": product2,
                 "提升度(Lift)": f"{lift:.4f}",
+                "关联强度": tier,
                 "支持度(Support)": f"{support:.4f}",
                 "置信度(A→B)": f"{confidence_1_2:.4f}",
                 "置信度(B→A)": f"{confidence_2_1:.4f}",
-                "推荐策略": f"将{product1}与{product2}捆绑销售，或在{product1}附近陈列{product2}"
+                "推荐策略": strategy
             })
         
         return pd.DataFrame(recommendations)

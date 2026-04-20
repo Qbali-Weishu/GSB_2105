@@ -322,8 +322,12 @@ class TestNetworkVisualizer(unittest.TestCase):
         
         with tempfile.NamedTemporaryFile(mode='w', suffix='.png', delete=False) as f:
             temp_path = f.name
+        html_path = temp_path.replace('.png', '.html')
         
         try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            
             fig = self.visualizer.generate_network_plot(
                 title="测试网络图",
                 save_path=temp_path,
@@ -334,11 +338,19 @@ class TestNetworkVisualizer(unittest.TestCase):
             )
             
             self.assertIsNotNone(fig)
-            self.assertTrue(os.path.exists(temp_path))
-            self.assertGreater(os.path.getsize(temp_path), 0)
+            
+            file_exists = os.path.exists(temp_path) or os.path.exists(html_path)
+            self.assertTrue(file_exists, "PNG或HTML文件应该存在")
+            
+            if os.path.exists(temp_path):
+                self.assertGreater(os.path.getsize(temp_path), 0)
+            elif os.path.exists(html_path):
+                self.assertGreater(os.path.getsize(html_path), 0)
         finally:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
+            if os.path.exists(html_path):
+                os.remove(html_path)
     
     def test_generate_summary_report(self):
         self.visualizer.initialize_graph(
@@ -405,6 +417,7 @@ class TestIntegration(unittest.TestCase):
             )
             
             network_path = os.path.join(temp_dir, "network.png")
+            network_path_html = os.path.join(temp_dir, "network.html")
             fig = visualizer.generate_network_plot(
                 title="测试网络图",
                 save_path=network_path,
@@ -423,12 +436,20 @@ class TestIntegration(unittest.TestCase):
             results["recommendation_table"].to_csv(rec_path, index=False, encoding='utf-8-sig')
             
             self.assertTrue(os.path.exists(data_path))
-            self.assertTrue(os.path.exists(network_path))
+            
+            network_file_exists = os.path.exists(network_path) or os.path.exists(network_path_html)
+            self.assertTrue(network_file_exists, "PNG或HTML网络图文件应该存在")
+            
             self.assertTrue(os.path.exists(report_path))
             self.assertTrue(os.path.exists(rec_path))
             
             self.assertGreater(os.path.getsize(data_path), 0)
-            self.assertGreater(os.path.getsize(network_path), 0)
+            
+            if os.path.exists(network_path):
+                self.assertGreater(os.path.getsize(network_path), 0)
+            elif os.path.exists(network_path_html):
+                self.assertGreater(os.path.getsize(network_path_html), 0)
+            
             self.assertGreater(os.path.getsize(report_path), 0)
             self.assertGreater(os.path.getsize(rec_path), 0)
     

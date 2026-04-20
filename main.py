@@ -10,15 +10,14 @@ from data_generator import SalesDataGenerator
 from association_analysis import AssociationAnalyzer
 from network_visualization import NetworkVisualizer
 
-def run_analysis(num_receipts: int = 500, 
+def run_analysis(num_receipts: int = 2000, 
                  seed: int = 42,
                  output_dir: str = ".",
-                 show_plot: bool = False,
-                 save_data: bool = True,
+                 save: bool = False,
+                 interactive: bool = True,
                  core_method: str = 'pagerank',
                  min_lift_display: float = 1.2,
-                 top_edges: int = 60,
-                 interactive: bool = False):
+                 top_edges: int = 60):
     print("=" * 80)
     print("商品关联分析工具（升级版）")
     print("=" * 80)
@@ -29,7 +28,8 @@ def run_analysis(num_receipts: int = 500,
     print(f"  - 核心商品识别方法：{core_method}")
     print(f"  - 网络图最小提升度：{min_lift_display}")
     print(f"  - 网络图最大边数：{top_edges}")
-    print(f"  - 交互模式：{'开启' if interactive or show_plot else '关闭'}")
+    print(f"  - 交互模式：{'开启' if interactive else '关闭'}")
+    print(f"  - 保存静态文件：{'是' if save else '否'}")
     print()
     
     os.makedirs(output_dir, exist_ok=True)
@@ -43,21 +43,21 @@ def run_analysis(num_receipts: int = 500,
     print(f"  ✓ 共生成 {df['小票ID'].nunique()} 张小票，{len(df)} 条商品记录")
     print(f"  ✓ 涉及 {len(unique_products)} 种商品")
     
-    if save_data:
+    if save:
         data_path = os.path.join(output_dir, "sales_data.csv")
         df.to_csv(data_path, index=False, encoding='utf-8-sig')
         print(f"  ✓ 销售数据已保存到：{data_path}")
     
     print("\n  预设强关联商品组合：")
     for i, (products, prob) in enumerate(generator.strong_associations, 1):
-        print(f"    组合{i}: {', '.join(products)} (关联概率: {prob*100}%)")
+        print(f"    组合{i}: {', '.join(products)} (基础关联概率: {prob*100}%, 实际范围: {(prob-0.1)*100:.0f}%-{(prob+0.1)*100:.0f}%)")
     
     print("\n第2步：计算关联强度（使用提升度Lift）...")
     print("-" * 40)
     analyzer = AssociationAnalyzer()
     
     if core_method == 'pagerank':
-        method_desc = "PageRank算法"
+        method_desc = "PageRank算法（忽略零权重边）"
     elif core_method == 'weighted':
         method_desc = "加权总强度"
     else:
@@ -99,15 +99,19 @@ def run_analysis(num_receipts: int = 500,
         
         if lift > 3:
             strength_desc = "极强关联"
+            strategy = f"【强烈推荐】将{product1}与{product2}进行捆绑销售，设置组合优惠价"
         elif lift > 2:
             strength_desc = "强关联"
+            strategy = f"【推荐】将{product1}与{product2}临近陈列，考虑推出组合套餐"
         elif lift > 1.5:
             strength_desc = "中等关联"
+            strategy = f"【建议】在{product1}附近适度展示{product2}，观察销售趋势"
         else:
             strength_desc = "弱关联"
+            strategy = f"观察{product1}与{product2}的关联销售趋势"
         
         print(f"       • 关联强度：{strength_desc}")
-        print(f"       • 推荐策略：将{product1}与{product2}捆绑销售，或在{product1}附近陈列{product2}")
+        print(f"       • 推荐策略：{strategy}")
     
     print("\n第5步：生成商品关联网络图...")
     print("-" * 40)
@@ -123,55 +127,71 @@ def run_analysis(num_receipts: int = 500,
         results["high_value_pairs"]
     )
     
-    network_path = os.path.join(output_dir, "product_network.png")
+    network_path_html = os.path.join(output_dir, "product_network.html")
+    network_path_png = os.path.join(output_dir, "product_network.png")
     
     if interactive:
         print("  正在启动交互式网络图...")
         print("  操作提示：")
         print("  • 鼠标悬停在节点或边上可查看详情")
-        print("  • 关闭窗口后继续执行...")
-        fig = visualizer.generate_interactive_network(
-            title=f"交互式商品关联网络图（{num_receipts}张小票）",
-            min_lift=min_lift_display,
-            top_edges=top_edges
+        print("  • 可拖拽平移、滚轮缩放")
+        print("  • 关闭浏览器标签后继续执行...")
+        fig = visualizer.generate_interactive_plot(
+            title=f"商品关联网络图（{num_receipts}张小票数据分析）",
+            save_path=network_path_html if save else None,
+            min_lift_for_display=min_lift_display,
+            top_edges=top_edges,
+            auto_open=True
         )
+        if save:
+            try:
+                fig.write_image(network_path_png, width=1600, height=1200, scale=2)
+                print(f"  ✓ 静态网络图已保存到：{network_path_png}")
+            except Exception as e:
+                print(f"  警告: 无法保存PNG图片（需要安装kaleido）: {e}")
     else:
         fig = visualizer.generate_network_plot(
             title=f"商品关联网络图（{num_receipts}张小票数据分析）",
-            save_path=network_path,
-            show_plot=show_plot,
+            save_path=network_path_html if save else None,
+            show_plot=False,
             min_lift_for_display=min_lift_display,
-            top_edges=top_edges,
-            enable_hover=show_plot
+            top_edges=top_edges
         )
-    
-    if not interactive:
-        print(f"  ✓ 网络图已保存到：{network_path}")
+        if save:
+            print(f"  ✓ 网络图已保存到：{network_path_html}")
     
     print("\n第6步：生成分析报告...")
     print("-" * 40)
     report_path = os.path.join(output_dir, "analysis_report.txt")
     report = visualizer.generate_summary_report(
-        output_path=report_path,
+        output_path=report_path if save else None,
         core_method=results.get("core_method", "pagerank")
     )
-    print(f"  ✓ 分析报告已保存到：{report_path}")
+    if save:
+        print(f"  ✓ 分析报告已保存到：{report_path}")
     
     print("\n第7步：生成关联组合推荐表...")
     print("-" * 40)
     recommendation_path = os.path.join(output_dir, "recommendations.csv")
-    results["recommendation_table"].to_csv(recommendation_path, index=False, encoding='utf-8-sig')
-    print(f"  ✓ 推荐表已保存到：{recommendation_path}")
+    if save:
+        results["recommendation_table"].to_csv(recommendation_path, index=False, encoding='utf-8-sig')
+        print(f"  ✓ 推荐表已保存到：{recommendation_path}")
+    else:
+        print(f"  推荐表预览（Top 5）：")
+        print(results["recommendation_table"].head().to_string(index=False))
     
     print("\n" + "=" * 80)
     print("分析完成！")
     print("=" * 80)
-    print("\n输出文件清单：")
-    if save_data:
-        print(f"  1. 销售数据：{data_path}")
-    print(f"  2. 商品关联网络图：{network_path}")
-    print(f"  3. 分析报告：{report_path}")
-    print(f"  4. 关联组合推荐表：{recommendation_path}")
+    
+    if save:
+        print("\n输出文件清单：")
+        if save:
+            print(f"  1. 销售数据：{data_path}")
+        print(f"  2. 商品关联网络图：{network_path_html}")
+        if save:
+            print(f"  3. 分析报告：{report_path}")
+            print(f"  4. 关联组合推荐表：{recommendation_path}")
     
     print("\n主要发现：")
     if results["core_products"]:
@@ -187,9 +207,9 @@ def run_analysis(num_receipts: int = 500,
     
     print("\n建议行动：")
     print("  1. 将核心引流商品作为促销活动的核心产品")
-    print("  2. 对高提升度的商品对进行捆绑销售或临近陈列")
+    print("  2. 对高提升度的商品对按分级策略执行")
     print("  3. 参考推荐表和分析报告制定具体的营销策略")
-    print("  4. 使用 --interactive 参数启动交互式网络图进行探索")
+    print("  4. 使用 --save 参数保存所有输出文件")
     
     return results
 
@@ -199,46 +219,43 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 示例用法：
-  python main.py                                      # 使用默认参数运行
-  python main.py --num_receipts 1000                 # 生成1000张小票
-  python main.py --core_method pagerank              # 使用PageRank识别核心商品（推荐）
-  python main.py --core_method weighted              # 使用加权总强度识别核心商品
-  python main.py --min_lift_display 1.5              # 只显示提升度>1.5的关联
-  python main.py --top_edges 100                     # 最多显示100条边
-  python main.py --show_plot                          # 显示网络图（非交互）
-  python main.py --interactive                        # 启动交互式网络图（推荐）
-  python main.py --output_dir ./results               # 指定输出目录
+  python main.py                                      # 默认开启交互式网络图（浏览器打开）
+  python main.py --save                               # 保存所有输出文件（CSV/HTML/报告）
+  python main.py --num_receipts 3000                 # 生成3000张小票
+  python main.py --core_method weighted               # 使用加权总强度识别核心商品
+  python main.py --min_lift_display 1.5               # 只显示提升度>1.5的关联
+  python main.py --top_edges 100                      # 最多显示100条边
+  python main.py --no-interactive                     # 关闭交互式（仅运行分析）
 
 功能说明：
   • 关联强度：使用标准提升度(Lift)计算
+    - Lift > 3: 极强关联
+    - Lift > 2: 强关联
+    - Lift > 1.5: 中等关联
     - Lift > 1: 正相关
-    - Lift = 1: 独立
-    - Lift < 1: 负相关
   
   • 核心商品识别方法：
-    - pagerank: PageRank算法（推荐，考虑关联质量）
+    - pagerank: PageRank算法（推荐，忽略零权重边）
     - weighted: 加权总强度（所有关联提升度之和）
     - count: 关联数量计数（仅考虑数量）
   
-  • 网络图优化：
-    - 自动过滤弱关联边
-    - 支持交互式探索
-    - 鼠标悬停显示详情
+  • 网络图（Plotly交互式）：
+    - 可拖拽平移、滚轮缩放
+    - 鼠标悬停显示详情（提升度、关联商品等）
+    - 支持保存为HTML和PNG
         '''
     )
     
-    parser.add_argument('--num_receipts', type=int, default=500,
-                        help='生成的小票数量（默认：500）')
+    parser.add_argument('--num_receipts', type=int, default=2000,
+                        help='生成的小票数量（默认：2000）')
     parser.add_argument('--seed', type=int, default=42,
                         help='随机种子，用于复现结果（默认：42）')
     parser.add_argument('--output_dir', type=str, default='.',
                         help='输出文件目录（默认：当前目录）')
-    parser.add_argument('--show_plot', action='store_true',
-                        help='显示网络图（非交互模式）')
-    parser.add_argument('--interactive', action='store_true',
-                        help='启动交互式网络图（推荐，支持鼠标悬停查看详情）')
-    parser.add_argument('--no_save_data', action='store_true',
-                        help='不保存销售数据CSV文件（默认：保存）')
+    parser.add_argument('--save', action='store_true',
+                        help='保存所有输出文件（销售数据CSV、网络图HTML/PNG、分析报告、推荐表）')
+    parser.add_argument('--no-interactive', dest='interactive', action='store_false',
+                        help='关闭交互式网络图（仅运行分析，不打开浏览器）')
     parser.add_argument('--core_method', type=str, default='pagerank',
                         choices=['pagerank', 'weighted', 'count'],
                         help='核心商品识别方法（默认：pagerank）')
@@ -254,12 +271,11 @@ def main():
             num_receipts=args.num_receipts,
             seed=args.seed,
             output_dir=args.output_dir,
-            show_plot=args.show_plot,
-            save_data=not args.no_save_data,
+            save=args.save,
+            interactive=args.interactive,
             core_method=args.core_method,
             min_lift_display=args.min_lift_display,
-            top_edges=args.top_edges,
-            interactive=args.interactive
+            top_edges=args.top_edges
         )
         return 0
     except Exception as e:
