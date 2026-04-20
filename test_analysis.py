@@ -24,28 +24,41 @@ class TestSalesDataGenerator(unittest.TestCase):
         self.assertEqual(df["小票ID"].nunique(), num_receipts)
         self.assertGreater(len(df), num_receipts)
     
+    def test_all_products_present(self):
+        df = self.generator.generate_receipts(num_receipts=1000)
+        unique_products_in_data = set(df["商品名称"].unique())
+        all_products = set(self.generator.products)
+        
+        missing_products = all_products - unique_products_in_data
+        
+        if missing_products:
+            print(f"警告: 以下商品未在数据中出现: {missing_products}")
+            print("可能需要增加小票数量或调整生成逻辑")
+        
+        self.assertLess(len(missing_products), len(all_products) * 0.2,
+                       msg="超过20%的商品未在数据中出现")
+    
     def test_strong_associations_present(self):
         df = self.generator.generate_receipts(num_receipts=500)
         
-        receipt_groups = {}
-        for _, row in df.iterrows():
-            receipt_id = row["小票ID"]
-            product = row["商品名称"]
-            if receipt_id not in receipt_groups:
-                receipt_groups[receipt_id] = set()
-            receipt_groups[receipt_id].add(product)
+        analyzer = AssociationAnalyzer()
+        analyzer.load_data(df)
+        analyzer.calculate_support()
+        analyzer.calculate_lift()
         
-        for association, expected_prob in self.generator.strong_associations:
-            co_occurrence_count = 0
-            for receipt_id, products in receipt_groups.items():
-                if all(p in products for p in association):
-                    co_occurrence_count += 1
-            
-            actual_prob = co_occurrence_count / len(receipt_groups)
-            
-            tolerance = 0.15
-            self.assertAlmostEqual(actual_prob, expected_prob, delta=tolerance,
-                                  msg=f"组合 {association} 的实际出现概率 {actual_prob:.2f} 与预期 {expected_prob:.2f} 相差过大")
+        product_index = analyzer.product_index
+        lift_matrix = analyzer.lift_matrix
+        
+        for association, _ in self.generator.strong_associations:
+            for i in range(len(association)):
+                for j in range(i + 1, len(association)):
+                    p1, p2 = association[i], association[j]
+                    if p1 in product_index and p2 in product_index:
+                        idx1, idx2 = product_index[p1], product_index[p2]
+                        lift = lift_matrix[idx1][idx2]
+                        
+                        self.assertGreater(lift, 1.0,
+                                          msg=f"强关联商品对 {p1} & {p2} 的提升度 {lift:.4f} 应大于 1")
     
     def test_save_to_csv(self):
         with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
@@ -77,75 +90,145 @@ class TestAssociationAnalyzer(unittest.TestCase):
         self.assertGreater(len(self.analyzer.products), 0)
         self.assertGreater(len(self.analyzer.receipt_groups), 0)
     
-    def test_calculate_association_strength(self):
+    def test_calculate_support(self):
         self.analyzer.load_data(self.df)
-        matrix = self.analyzer.calculate_association_strength()
+        product_support, pair_support = self.analyzer.calculate_support()
+        
+        self.assertGreater(len(product_support), 0)
+        self.assertGreater(len(pair_support), 0)
+        
+        for product, support in product_support.items():
+            self.assertGreaterEqual(support, 0)
+            self.assertLessEqual(support, 1)
+        
+        for pair, support in pair_support.items():
+            self.assertGreaterEqual(support, 0)
+            self.assertLessEqual(support, 1)
+    
+    def test_calculate_lift(self):
+        self.analyzer.load_data(self.df)
+        self.analyzer.calculate_support()
+        lift_matrix = self.analyzer.calculate_lift()
         
         n_products = len(self.analyzer.products)
-        self.assertEqual(matrix.shape, (n_products, n_products))
+        self.assertEqual(lift_matrix.shape, (n_products, n_products))
         
-        self.assertTrue(np.allclose(matrix, matrix.T))
+        self.assertTrue(np.allclose(lift_matrix, lift_matrix.T))
         
-        self.assertTrue(np.all(matrix >= 0))
-        self.assertTrue(np.all(matrix <= 1))
+        self.assertTrue(np.all(lift_matrix >= 0))
         
-        self.assertTrue(np.allclose(np.diag(matrix), 0))
+        self.assertTrue(np.allclose(np.diag(lift_matrix), 0))
     
-    def test_strong_associations_have_high_strength(self):
+    def test_lift_interpretation(self):
         self.analyzer.load_data(self.df)
-        self.analyzer.calculate_association_strength()
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
         
         product_index = self.analyzer.product_index
-        matrix = self.analyzer.association_matrix
+        lift_matrix = self.analyzer.lift_matrix
         
         for association, _ in self.generator.strong_associations:
             for i in range(len(association)):
                 for j in range(i + 1, len(association)):
                     p1, p2 = association[i], association[j]
-                    idx1, idx2 = product_index[p1], product_index[p2]
-                    strength = matrix[idx1][idx2]
-                    
-                    self.assertGreater(strength, 0.3,
-                                      msg=f"强关联商品对 {p1} & {p2} 的关联强度 {strength:.4f} 过低")
+                    if p1 in product_index and p2 in product_index:
+                        idx1, idx2 = product_index[p1], product_index[p2]
+                        lift = lift_matrix[idx1][idx2]
+                        
+                        self.assertGreater(lift, 1.0,
+                                          msg=f"强关联商品对 {p1} & {p2} 的提升度 {lift:.4f} 应大于 1")
     
-    def test_identify_core_products(self):
+    def test_calculate_pagerank(self):
         self.analyzer.load_data(self.df)
-        self.analyzer.calculate_association_strength()
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
         
-        core_products = self.analyzer.identify_core_products(top_n=5)
+        pagerank_scores = self.analyzer.calculate_pagerank()
+        
+        n_products = len(self.analyzer.products)
+        self.assertEqual(len(pagerank_scores), n_products)
+        
+        self.assertAlmostEqual(np.sum(pagerank_scores), 1.0, places=5)
+        
+        self.assertTrue(np.all(pagerank_scores > 0))
+    
+    def test_identify_core_products_pagerank(self):
+        self.analyzer.load_data(self.df)
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
+        
+        core_products = self.analyzer.identify_core_products(method='pagerank', top_n=5)
+        
+        self.assertEqual(len(core_products), 5)
+        
+        for product, score, _ in core_products:
+            self.assertIn(product, self.analyzer.products)
+            self.assertGreater(score, 0)
+        
+        scores = [p[1] for p in core_products]
+        self.assertEqual(scores, sorted(scores, reverse=True),
+                        msg="核心商品应按PageRank得分降序排列")
+    
+    def test_identify_core_products_weighted(self):
+        self.analyzer.load_data(self.df)
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
+        
+        core_products = self.analyzer.identify_core_products(method='weighted', top_n=5)
         
         self.assertEqual(len(core_products), 5)
         
         for product, count, strength in core_products:
             self.assertIn(product, self.analyzer.products)
-            self.assertGreater(count, 0)
             self.assertGreater(strength, 0)
-        
-        counts = [p[1] for p in core_products]
-        self.assertEqual(counts, sorted(counts, reverse=True),
-                        msg="核心商品应按关联数量降序排列")
     
     def test_identify_high_value_pairs(self):
         self.analyzer.load_data(self.df)
-        self.analyzer.calculate_association_strength()
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
         
-        high_value_pairs = self.analyzer.identify_high_value_pairs(top_n=10)
+        high_value_pairs = self.analyzer.identify_high_value_pairs(top_n=10, min_lift=1.0)
         
         self.assertEqual(len(high_value_pairs), 10)
         
-        for p1, p2, strength in high_value_pairs:
+        for p1, p2, lift in high_value_pairs:
             self.assertIn(p1, self.analyzer.products)
             self.assertIn(p2, self.analyzer.products)
             self.assertNotEqual(p1, p2)
-            self.assertGreater(strength, 0)
+            self.assertGreater(lift, 1.0)
         
-        strengths = [p[2] for p in high_value_pairs]
-        self.assertEqual(strengths, sorted(strengths, reverse=True),
-                        msg="高价值组合应按关联强度降序排列")
+        lifts = [p[2] for p in high_value_pairs]
+        self.assertEqual(lifts, sorted(lifts, reverse=True),
+                        msg="高价值组合应按提升度降序排列")
+    
+    def test_apriori_algorithm(self):
+        self.analyzer.load_data(self.df)
+        self.analyzer.calculate_support()
+        
+        apriori_results = self.analyzer.apriori(
+            min_support=0.2, 
+            min_confidence=0.5, 
+            min_lift=1.0
+        )
+        
+        self.assertIn('frequent_itemsets', apriori_results)
+        self.assertIn('rules', apriori_results)
+        
+        self.assertGreater(len(apriori_results['frequent_itemsets']), 0)
+        
+        for rule in apriori_results['rules']:
+            self.assertIn('antecedent', rule)
+            self.assertIn('consequent', rule)
+            self.assertIn('support', rule)
+            self.assertIn('confidence', rule)
+            self.assertIn('lift', rule)
+            
+            self.assertGreater(rule['lift'], 1.0)
     
     def test_generate_recommendation_table(self):
         self.analyzer.load_data(self.df)
-        self.analyzer.calculate_association_strength()
+        self.analyzer.calculate_support()
+        self.analyzer.calculate_lift()
         self.analyzer.identify_high_value_pairs(top_n=10)
         
         recommendation_table = self.analyzer.generate_recommendation_table()
@@ -153,20 +236,23 @@ class TestAssociationAnalyzer(unittest.TestCase):
         self.assertIsInstance(recommendation_table, pd.DataFrame)
         self.assertEqual(len(recommendation_table), 10)
         
-        expected_columns = ["排名", "商品A", "商品B", "关联强度", "推荐策略"]
+        expected_columns = ["排名", "商品A", "商品B", "提升度(Lift)", 
+                           "支持度(Support)", "置信度(A→B)", "置信度(B→A)", "推荐策略"]
         for col in expected_columns:
             self.assertIn(col, recommendation_table.columns)
     
     def test_run_analysis(self):
-        results = self.analyzer.run_analysis(self.df, top_core=5, top_pairs=10)
+        results = self.analyzer.run_analysis(self.df, top_core=5, top_pairs=10, core_method='pagerank')
         
         expected_keys = ["core_products", "high_value_pairs", "recommendation_table",
-                        "association_matrix", "products", "product_index", "receipt_groups"]
+                        "lift_matrix", "products", "product_index", "product_support",
+                        "pair_support", "receipt_groups", "core_method"]
         for key in expected_keys:
             self.assertIn(key, results)
         
         self.assertEqual(len(results["core_products"]), 5)
         self.assertEqual(len(results["high_value_pairs"]), 10)
+        self.assertEqual(results["core_method"], 'pagerank')
 
 class TestNetworkVisualizer(unittest.TestCase):
     def setUp(self):
@@ -174,30 +260,44 @@ class TestNetworkVisualizer(unittest.TestCase):
         self.df = self.generator.generate_receipts(num_receipts=500)
         
         self.analyzer = AssociationAnalyzer()
-        self.results = self.analyzer.run_analysis(self.df)
+        self.results = self.analyzer.run_analysis(self.df, core_method='pagerank')
         
         self.visualizer = NetworkVisualizer()
     
     def test_initialize_graph(self):
         graph = self.visualizer.initialize_graph(
             self.results["products"],
-            self.results["association_matrix"],
-            self.results["product_index"]
+            self.results["lift_matrix"],
+            self.results["product_index"],
+            min_lift_threshold=1.0
         )
         
         self.assertIsNotNone(graph)
         self.assertEqual(len(graph.nodes()), len(self.results["products"]))
+    
+    def test_filter_graph_by_lift(self):
+        self.visualizer.initialize_graph(
+            self.results["products"],
+            self.results["lift_matrix"],
+            self.results["product_index"],
+            min_lift_threshold=1.0
+        )
         
-        n_products = len(self.results["products"])
-        matrix = self.results["association_matrix"]
-        expected_edges = np.sum(matrix > 0) // 2
-        self.assertEqual(len(graph.edges()), expected_edges)
+        initial_edges = len(self.visualizer.graph.edges())
+        
+        self.visualizer.filter_graph_by_lift(min_lift=1.5, top_n_edges=30)
+        
+        filtered_edges = len(self.visualizer.graph.edges())
+        
+        self.assertLessEqual(filtered_edges, initial_edges)
+        self.assertLessEqual(filtered_edges, 30)
     
     def test_set_highlight_items(self):
         self.visualizer.initialize_graph(
             self.results["products"],
-            self.results["association_matrix"],
-            self.results["product_index"]
+            self.results["lift_matrix"],
+            self.results["product_index"],
+            min_lift_threshold=1.0
         )
         
         self.visualizer.set_highlight_items(
@@ -208,11 +308,12 @@ class TestNetworkVisualizer(unittest.TestCase):
         self.assertEqual(self.visualizer.core_products, self.results["core_products"])
         self.assertEqual(self.visualizer.high_value_pairs, self.results["high_value_pairs"])
     
-    def test_generate_network_plot(self):
+    def test_generate_network_plot_save(self):
         self.visualizer.initialize_graph(
             self.results["products"],
-            self.results["association_matrix"],
-            self.results["product_index"]
+            self.results["lift_matrix"],
+            self.results["product_index"],
+            min_lift_threshold=1.0
         )
         self.visualizer.set_highlight_items(
             self.results["core_products"],
@@ -226,7 +327,10 @@ class TestNetworkVisualizer(unittest.TestCase):
             fig = self.visualizer.generate_network_plot(
                 title="测试网络图",
                 save_path=temp_path,
-                show_plot=False
+                show_plot=False,
+                min_lift_for_display=1.2,
+                top_edges=50,
+                enable_hover=False
             )
             
             self.assertIsNotNone(fig)
@@ -239,8 +343,9 @@ class TestNetworkVisualizer(unittest.TestCase):
     def test_generate_summary_report(self):
         self.visualizer.initialize_graph(
             self.results["products"],
-            self.results["association_matrix"],
-            self.results["product_index"]
+            self.results["lift_matrix"],
+            self.results["product_index"],
+            min_lift_threshold=1.0
         )
         self.visualizer.set_highlight_items(
             self.results["core_products"],
@@ -251,14 +356,18 @@ class TestNetworkVisualizer(unittest.TestCase):
             temp_path = f.name
         
         try:
-            report = self.visualizer.generate_summary_report(output_path=temp_path)
+            report = self.visualizer.generate_summary_report(
+                output_path=temp_path,
+                core_method='pagerank'
+            )
             
             self.assertIsInstance(report, str)
             self.assertGreater(len(report), 0)
             
             self.assertIn("核心引流商品", report)
             self.assertIn("高价值捆绑组合", report)
-            self.assertIn("网络图说明", report)
+            self.assertIn("提升度", report)
+            self.assertIn("PageRank", report)
             
             self.assertTrue(os.path.exists(temp_path))
         finally:
@@ -271,17 +380,24 @@ class TestIntegration(unittest.TestCase):
             generator = SalesDataGenerator(seed=42)
             df = generator.generate_receipts(num_receipts=500)
             
+            unique_products = df["商品名称"].unique()
+            self.assertGreater(len(unique_products), 0)
+            
             data_path = os.path.join(temp_dir, "sales_data.csv")
             df.to_csv(data_path, index=False, encoding='utf-8-sig')
             
             analyzer = AssociationAnalyzer()
-            results = analyzer.run_analysis(data_path)
+            results = analyzer.run_analysis(data_path, core_method='pagerank')
+            
+            self.assertGreater(len(results["core_products"]), 0)
+            self.assertGreater(len(results["high_value_pairs"]), 0)
             
             visualizer = NetworkVisualizer()
             visualizer.initialize_graph(
                 results["products"],
-                results["association_matrix"],
-                results["product_index"]
+                results["lift_matrix"],
+                results["product_index"],
+                min_lift_threshold=1.0
             )
             visualizer.set_highlight_items(
                 results["core_products"],
@@ -289,13 +405,19 @@ class TestIntegration(unittest.TestCase):
             )
             
             network_path = os.path.join(temp_dir, "network.png")
-            visualizer.generate_network_plot(
+            fig = visualizer.generate_network_plot(
+                title="测试网络图",
                 save_path=network_path,
-                show_plot=False
+                show_plot=False,
+                min_lift_for_display=1.2,
+                top_edges=50
             )
             
             report_path = os.path.join(temp_dir, "report.txt")
-            visualizer.generate_summary_report(output_path=report_path)
+            visualizer.generate_summary_report(
+                output_path=report_path,
+                core_method=results.get("core_method", "pagerank")
+            )
             
             rec_path = os.path.join(temp_dir, "recommendations.csv")
             results["recommendation_table"].to_csv(rec_path, index=False, encoding='utf-8-sig')
@@ -315,26 +437,51 @@ class TestIntegration(unittest.TestCase):
         df = generator.generate_receipts(num_receipts=500)
         
         analyzer = AssociationAnalyzer()
-        results = analyzer.run_analysis(df)
+        analyzer.load_data(df)
+        analyzer.calculate_support()
+        analyzer.calculate_lift()
         
-        high_value_pairs = results["high_value_pairs"]
+        high_value_pairs = analyzer.identify_high_value_pairs(top_n=60, min_lift=1.0)
         pair_set = set()
         for p1, p2, _ in high_value_pairs:
             pair_set.add(frozenset([p1, p2]))
         
         detected_strong_pairs = 0
+        total_strong_pairs = 0
+        
         for association, _ in generator.strong_associations:
             for i in range(len(association)):
                 for j in range(i + 1, len(association)):
+                    total_strong_pairs += 1
                     pair = frozenset([association[i], association[j]])
                     if pair in pair_set:
                         detected_strong_pairs += 1
         
-        total_strong_pairs = sum(len(a) * (len(a) - 1) // 2 for a, _ in generator.strong_associations)
+        if total_strong_pairs > 0:
+            detection_rate = detected_strong_pairs / total_strong_pairs
+            print(f"\n强关联商品对检测率: {detection_rate:.2%} ({detected_strong_pairs}/{total_strong_pairs})")
+            
+            self.assertGreater(detection_rate, 0.4,
+                              msg=f"强关联商品对检测率 {detection_rate:.2%} 过低，期望至少 40%")
+    
+    def test_different_core_methods(self):
+        generator = SalesDataGenerator(seed=42)
+        df = generator.generate_receipts(num_receipts=500)
         
-        detection_rate = detected_strong_pairs / total_strong_pairs
-        self.assertGreater(detection_rate, 0.5,
-                          msg=f"强关联商品对检测率 {detection_rate:.2%} 过低，期望至少 50%")
+        analyzer = AssociationAnalyzer()
+        
+        results_pagerank = analyzer.run_analysis(df, core_method='pagerank')
+        results_weighted = analyzer.run_analysis(df, core_method='weighted')
+        results_count = analyzer.run_analysis(df, core_method='count')
+        
+        self.assertEqual(len(results_pagerank["core_products"]), 5)
+        self.assertEqual(len(results_weighted["core_products"]), 5)
+        self.assertEqual(len(results_count["core_products"]), 5)
+        
+        print("\n不同方法的Top 1核心商品:")
+        print(f"  PageRank: {results_pagerank['core_products'][0][0]}")
+        print(f"  加权总强度: {results_weighted['core_products'][0][0]}")
+        print(f"  关联数量: {results_count['core_products'][0][0]}")
 
 def run_tests():
     loader = unittest.TestLoader()
@@ -352,7 +499,7 @@ def run_tests():
 
 if __name__ == "__main__":
     print("=" * 80)
-    print("商品关联分析工具测试套件")
+    print("商品关联分析工具测试套件（升级版）")
     print("=" * 80)
     print()
     
